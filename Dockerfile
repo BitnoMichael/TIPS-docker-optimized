@@ -1,12 +1,12 @@
 FROM mihaelbitno/tips:latest
 
 USER root
-RUN apt-get update && apt-get install -y python3.10-venv && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y python3.11 python3.11-venv && rm -rf /var/lib/apt/lists/*
 
 USER user
 
 # Отдельный venv для DentalSegmentator (torch 2.5.1)
-RUN python3 -m venv /home/user/dental-venv
+RUN python3.11 -m venv /home/user/dental-venv
 RUN /home/user/dental-venv/bin/pip install --no-cache-dir --upgrade pip
 
 RUN /home/user/dental-venv/bin/pip install --no-cache-dir \
