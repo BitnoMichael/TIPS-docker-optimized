@@ -1,114 +1,96 @@
-import SimpleITK as sitk
-import numpy as np
-import os
-import sys
+"""
+Склейка масок TIPS (зубы) и DentalSegmentator (челюсти) в сетке исходного снимка.
+Пишет combined_labels.nii.gz, teeth_only.nii.gz, jaws_only.nii.gz и labels.json для status.json.
+"""
+import argparse
 import glob
+import json
+import os
 
-if len(sys.argv) < 2:
-    print("Usage: merge_labels.py <input_basename>")
-    sys.exit(1)
+import numpy as np
+import SimpleITK as sitk
 
-input_basename = sys.argv[1]
-cropped_name = f"{input_basename}_cropped_0000"
+JAW_LABELS = {1: 51, 2: 52, 5: 55}
 
-# === Пути ===
-# === Динамический поиск файлов ===
-FULL_CBCT = f"/input/{input_basename}.nii.gz"
-if not os.path.exists(FULL_CBCT):
-    fulls = glob.glob("/input/*.nii.gz")
-    if not fulls:
-        print("!!! Нет файлов в /input/")
-        sys.exit(1)
-    FULL_CBCT = fulls[0]
 
-tips_files = glob.glob("/home/user/data_tips_resample_teeth_instance/*.nii.gz")
-if not tips_files:
-    print("!!! Нет TIPs маски в /home/user/data_tips_resample_teeth_instance/")
-    sys.exit(1)
-TIPS_MASK = tips_files[0]
+def find_mask(path):
+    """Файл маски: путь к файлу или первый .nii.gz в папке."""
+    if os.path.isfile(path):
+        return path
+    files = sorted(glob.glob(os.path.join(path, '*.nii.gz')))
+    if not files:
+        raise FileNotFoundError(f'нет файла .nii.gz в {path}')
+    return files[0]
 
-dental_files = glob.glob("/home/user/dental-output/*.nii.gz")
-if not dental_files:
-    print("!!! Нет Dental маски в /home/user/dental-output/")
-    sys.exit(1)
-DENTAL_MASK = dental_files[0]
 
-OUTPUT = "/home/user/combined_labels.nii.gz"
+def resample_to(mask_path, full):
+    """Маска в сетке снимка, ближайший сосед, uint8."""
+    image = sitk.Cast(sitk.ReadImage(mask_path), sitk.sitkUInt8)
+    if (image.GetSize() == full.GetSize() and image.GetSpacing() == full.GetSpacing()
+            and image.GetOrigin() == full.GetOrigin() and image.GetDirection() == full.GetDirection()):
+        return sitk.GetArrayFromImage(image)
+    resampler = sitk.ResampleImageFilter()
+    resampler.SetReferenceImage(full)
+    resampler.SetInterpolator(sitk.sitkNearestNeighbor)
+    resampler.SetDefaultPixelValue(0)
+    return sitk.GetArrayFromImage(resampler.Execute(image))
 
-print(f"Full CBCT:   {FULL_CBCT}")
-print(f"TIPs mask:   {TIPS_MASK}")
-print(f"Dental mask: {DENTAL_MASK}")
 
-print(f"Full CBCT:   {FULL_CBCT}")
-print(f"TIPs mask:   {TIPS_MASK}")
-print(f"Dental mask: {DENTAL_MASK}")
+def save(array, reference, path):
+    image = sitk.GetImageFromArray(array.astype(np.uint8))
+    image.CopyInformation(reference)
+    sitk.WriteImage(image, path, True)
 
-full = sitk.ReadImage(FULL_CBCT)
-print(f"Full size: {full.GetSize()}, spacing: {full.GetSpacing()}")
 
-out_origin = full.GetOrigin()
-out_direction = full.GetDirection()
-out_spacing = full.GetSpacing()
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--input', required=True, help='исходный снимок .nii.gz')
+    parser.add_argument('--tips', required=True, help='маска TIPS: файл или папка')
+    parser.add_argument('--dental', required=True, help='маска DentalSegmentator: файл или папка')
+    parser.add_argument('--output', required=True, help='папка результата')
+    parser.add_argument('--labels-json', default=None, help='куда записать число вокселей по меткам')
+    args = parser.parse_args()
 
-tips = sitk.Cast(sitk.ReadImage(TIPS_MASK), sitk.sitkUInt8)
-dental = sitk.Cast(sitk.ReadImage(DENTAL_MASK), sitk.sitkUInt8)
+    os.makedirs(args.output, exist_ok=True)
+    tips_path, dental_path = find_mask(args.tips), find_mask(args.dental)
+    print(f'Снимок: {args.input}', flush=True)
+    print(f'TIPS:   {tips_path}', flush=True)
+    print(f'Dental: {dental_path}', flush=True)
 
-print("Resampling to full space...")
-resampler = sitk.ResampleImageFilter()
-resampler.SetReferenceImage(full)
-resampler.SetInterpolator(sitk.sitkNearestNeighbor)
-resampler.SetDefaultPixelValue(0)
+    full = sitk.ReadImage(args.input)
+    print(f'Размер снимка: {full.GetSize()}, шаг: {full.GetSpacing()}', flush=True)
 
-tips_full = resampler.Execute(tips)
-del tips
-dental_full = resampler.Execute(dental)
-del dental, full
+    teeth = resample_to(tips_path, full)
+    dental = resample_to(dental_path, full)
 
-tips_arr = sitk.GetArrayFromImage(tips_full)
-del tips_full
-dental_arr = sitk.GetArrayFromImage(dental_full)
-del dental_full
+    combined = np.zeros(teeth.shape, dtype=np.uint8)
+    for source, label in JAW_LABELS.items():
+        combined[dental == source] = label
+    combined[teeth > 0] = teeth[teeth > 0]
 
-print(f"Arrays: tips={tips_arr.shape}, dental={dental_arr.shape}")
+    paths = {
+        'combined_labels.nii.gz': os.path.join(args.output, 'combined_labels.nii.gz'),
+        'teeth_only.nii.gz': os.path.join(args.output, 'teeth_only.nii.gz'),
+        'jaws_only.nii.gz': os.path.join(args.output, 'jaws_only.nii.gz'),
+    }
+    save(combined, full, paths['combined_labels.nii.gz'])
+    save(teeth, full, paths['teeth_only.nii.gz'])
+    save(dental, full, paths['jaws_only.nii.gz'])
 
-combined = np.zeros(tips_arr.shape, dtype=np.uint8)
+    counts = np.bincount(combined.ravel())
+    labels = {str(label): int(count) for label, count in enumerate(counts) if label and count}
+    names = {51: 'верхняя челюсть', 52: 'нижняя челюсть', 55: 'канал'}
+    for label, count in sorted(labels.items(), key=lambda item: int(item[0])):
+        number = int(label)
+        print(f'  {number:>3} {names.get(number, f"зуб {number}" if number <= 48 else f"молочный зуб {number - 100}")}: {count}',
+              flush=True)
+    print('Готово', flush=True)
 
-combined[dental_arr == 1] = 51
-combined[dental_arr == 2] = 52
-combined[dental_arr == 5] = 55
-del dental_arr
+    if args.labels_json:
+        with open(args.labels_json, 'w', encoding='utf-8') as file:
+            json.dump(labels, file, ensure_ascii=False)
+    return 0
 
-teeth_mask = tips_arr > 0
-combined[teeth_mask] = tips_arr[teeth_mask]
-del tips_arr, teeth_mask
 
-print(f"Saving: {OUTPUT}")
-out = sitk.GetImageFromArray(combined)
-out.SetOrigin(out_origin)
-out.SetDirection(out_direction)
-out.SetSpacing(out_spacing)
-sitk.WriteImage(out, OUTPUT, True)
-
-size_mb = os.path.getsize(OUTPUT) / (1024 * 1024)
-print(f"Size: {size_mb:.1f} MB")
-
-print("\n=== Labels ===")
-counts = np.bincount(combined.ravel(), minlength=56)
-for u, c in enumerate(counts):
-    if c == 0:
-        continue
-    if u == 0:
-        name = "Фон"
-    elif u == 51:
-        name = "Верхняя челюсть"
-    elif u == 52:
-        name = "Нижняя челюсть"
-    elif u == 55:
-        name = "Канал"
-    elif 11 <= u <= 48:
-        name = f"Зуб FDI {u}"
-    else:
-        name = "?"
-    print(f"  {u:>3} ({name}): {c:>10}")
-
-print("\nГотово!")
+if __name__ == '__main__':
+    raise SystemExit(main())

@@ -25,6 +25,6 @@ jobs:
         with:
           context: .
           push: true
-          tags: ${{ secrets.DOCKERHUB_USERNAME }}/full-pipeline:tips
+          tags: mihaelbitno/full-pipeline:tips
           cache-from: type=gha
           cache-to: type=gha,mode=max

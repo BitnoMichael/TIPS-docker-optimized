@@ -23,6 +23,7 @@ RUN /home/user/dental-venv/bin/pip install --no-cache-dir SimpleITK
 # Скрипты
 COPY --chown=user:user crop_smart.py /home/user/crop_smart.py
 COPY --chown=user:user merge_labels.py /home/user/merge_labels.py
+COPY --chown=user:user batch.py /home/user/batch.py
 COPY --chown=user:user entrypoint.sh /home/user/entrypoint.sh
 
 USER root
