@@ -1,4 +1,4 @@
-name: Build Full Pipeline image
+name: Build TIPS pipeline image
 
 on:
   push:
@@ -25,6 +25,6 @@ jobs:
         with:
           context: .
           push: true
-          tags: ${{ secrets.DOCKERHUB_USERNAME }}/full-pipeline:latest
+          tags: ${{ secrets.DOCKERHUB_USERNAME }}/full-pipeline:tips
           cache-from: type=gha
           cache-to: type=gha,mode=max
